@@ -9,7 +9,7 @@ import type { Mode } from "./tools.js";
 
 /**
  * Usage:
- *   tsx src/run.ts --mode v1|v2 [--seed pillar.height=3] [--fake]
+ *   tsx src/run.ts --mode v1|v2|v3 [--seed pillar.height=3] [--fake]
  *
  * --seed   breaks a parameter in the sandbox copy before the agent starts.
  * --fake   uses the scripted model (no API key or network needed).
@@ -22,7 +22,7 @@ function arg(name: string): string | undefined {
 
 async function main(): Promise<void> {
   const mode = (arg("mode") ?? "v2") as Mode;
-  if (mode !== "v1" && mode !== "v2") throw new Error("--mode must be v1 or v2");
+  if (!["v1", "v2", "v3"].includes(mode)) throw new Error("--mode must be v1, v2 or v3");
 
   const seedArg = arg("seed") ?? "pillar.height=3";
   const [seedName, seedRaw] = seedArg.split("=");

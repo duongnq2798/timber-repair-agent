@@ -2,12 +2,16 @@ import { execFile } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import type { RunPaths } from "./sandbox.js";
 
-export type Mode = "v1" | "v2";
+export type Mode = "v1" | "v2" | "v3";
 
 /**
  * Tool results the model sees.
  *   v1 ("raw"):    full command output and the whole lint-report.json.
  *   v2 ("compact"): only the failing checks, one line each.
+ *   v3 ("compact + anchors"): failing checks with unambiguous labels
+ *                  (target from the fixed spec vs. value the parameters give),
+ *                  plus the passing datum chain so the model can see where
+ *                  the error starts.
  */
 
 export const TOOL_DEFS = [
@@ -104,7 +108,10 @@ export async function buildModel(paths: RunPaths, mode: Mode): Promise<BuildResu
   }
 
   if (report.ok) return { passed: true, text: "CHECK PASSED" };
-  return { passed: false, text: summarizeFailures(report) };
+  return {
+    passed: false,
+    text: mode === "v3" ? summarizeWithAnchors(report) : summarizeFailures(report),
+  };
 }
 
 function summarizeFailures(report: LintReport): string {
@@ -125,6 +132,27 @@ function summarizeFailures(report: LintReport): string {
     lines.push(`- dimension ${d.name}: expected ${d.expected}, actual ${d.actual}`);
   }
   return lines.join("\n");
+}
+
+const round = (n: number) => Math.round(n * 1000) / 1000;
+
+function summarizeWithAnchors(report: LintReport): string {
+  const lines: string[] = ["CHECK FAILED:"];
+  for (const d of report.datums.filter((d) => !d.ok)) {
+    lines.push(
+      `- datum ${d.name}: target ${d.declared} m (fixed spec, do not chase the other number); ` +
+        `current parameters give ${d.expected} m (off by ${round(d.expected - d.declared)} m)`,
+    );
+  }
+  const passing = report.datums.filter((d) => d.ok);
+  if (passing.length) {
+    lines.push(
+      `Datum chain, bottom to top (ok = matches target): ` +
+        report.datums.map((d) => `${d.name} ${d.ok ? d.declared : `${d.expected} (target ${d.declared})`}${d.ok ? " ok" : " FAIL"}`).join(", "),
+    );
+  }
+  const rest = summarizeFailures({ ...report, datums: [] }).split("\n").slice(1);
+  return [...lines, ...rest].join("\n");
 }
 
 type ParamEntry = { value: number; unit: string; status: string };

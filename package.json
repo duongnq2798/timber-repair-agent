@@ -8,8 +8,9 @@
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "run:v1": "tsx src/run.ts --mode v1",
-    "run:v2": "tsx src/run.ts --mode v2",
+    "run:v1": "node --env-file=.env --import tsx src/run.ts --mode v1",
+    "run:v2": "node --env-file=.env --import tsx src/run.ts --mode v2",
+    "run:v3": "node --env-file=.env --import tsx src/run.ts --mode v3",
     "run:fake": "tsx src/run.ts --mode v2 --fake"
   },
   "dependencies": {
