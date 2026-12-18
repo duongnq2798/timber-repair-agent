@@ -91,6 +91,8 @@ export async function runRepairAgent(
   mode: Mode,
   model: ModelClient,
 ): Promise<RunResult> {
+  // Every gen_ai span in this run (model calls included) carries the run id.
+  Sentry.setConversationId(runId);
   return Sentry.startSpan(
     {
       name: `invoke_agent timber-repair ${runId}`,
@@ -158,6 +160,8 @@ export async function runRepairAgent(
             async (toolSpan) => {
               const r = await executeTool(paths, mode, use.name, use.input);
               toolSpan.setAttribute("gen_ai.tool.output.length", r.text.length);
+              // What the model will read. Capped: v1 build output can be ~30 kB.
+              toolSpan.setAttribute("gen_ai.tool.call.result", r.text.slice(0, 4000));
               toolSpan.setAttribute("timber.tool.error", r.isError);
               if (use.name === "build_model") {
                 toolSpan.setAttribute("timber.check.passed", r.passed === true);
