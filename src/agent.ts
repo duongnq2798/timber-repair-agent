@@ -77,7 +77,12 @@ async function executeTool(
 export function makeClaude(): ModelClient {
   const client = new Anthropic();
   Sentry.instrumentAnthropicAiClient(client as unknown as Parameters<typeof Sentry.instrumentAnthropicAiClient>[0]);
-  return client as unknown as ModelClient;
+  return {
+    create: (params) =>
+      client.messages.create(
+        params as unknown as Parameters<typeof client.messages.create>[0],
+      ) as unknown as Promise<ModelResponse>,
+  };
 }
 
 export async function runRepairAgent(
