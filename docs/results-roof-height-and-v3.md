@@ -85,3 +85,49 @@ So fault B has two separate failure causes, and the traces show which one happen
 - One model, one building, two faults. The v1 pass on fault B run 1 came on the last allowed turn.
 - The tool output text is not recorded as a span attribute. The autopsy reconstructs it by replaying the build with the same parameter values, which is deterministic.
 - v3's wording ("do not chase the other number") was written after reading the failed trace. It was tested on both faults but not on an unseen third fault.
+
+## Update: n = 5 per mode on fault B (2026-12-18)
+
+Three more runs per mode were added. Runs after 01:40 UTC also record `gen_ai.tool.call.result` and model inputs and outputs, which fills the Sentry Conversations view. The agent's behaviour is unchanged: the tool text it receives is identical.
+
+| Mode | Runs | Passed | Avg turns | Avg tool calls | Avg input tokens | Avg output tokens | Avg wall time |
+|---|---|---|---|---|---|---|---|
+| v1 raw | 5 | 5/5 | 7.8 | 17.6 | 44,569 | 2,117 | 119 s |
+| v2 compact | 5 | 1/5 | 9.6 | 24.6 | 33,468 | 3,070 | 115 s |
+| v3 anchors | 5 | 4/5 | 9.0 | 20.6 | 29,857 | 2,263 | 108 s |
+
+Two of the four v3 passes, and one v1 pass, came on turn 10, the last turn allowed.
+
+### Same situation, different decision
+
+Query: `span.description:"execute_tool set_parameter" gen_ai.tool.input:*roof.height*`, with the `trace` and `gen_ai.tool.input` columns, sorted by timestamp. The `roof.height` values each run set, in order:
+
+| Mode | Run (trace) | roof.height values set | Result |
+|---|---|---|---|
+| v1 | fc42d441 | 1.2 → 1.5 | pass |
+| v1 | 32fdf3f2 | 1.2 → 1.5 | pass |
+| v1 | 4f59702b | 1.2 → 1.5 | pass |
+| v1 | 1c6ac775 | 1.2 → 1.5 | pass |
+| v1 | a2edfa56 | 1.2 → 1.5 | pass |
+| v2 | a1f0a35e | 1.2 → **0.9** | fail |
+| v2 | afacc929 | 1.2 → **0.9** | fail |
+| v2 | a6288f63 | 1.2 → **0.9** | fail |
+| v2 | 04df8b04 | 1.2 → **0.9** | fail |
+| v2 | cd3a6e8e | 1.2 → 1.5 | pass |
+| v3 | 15d92bef | 1.0 → 1.1 → 0.9 | fail (never got past the crash) |
+| v3 | a8224bba | 1.2 → 1.5 | pass |
+| v3 | 45cf6bb2 | 1.2 → 1.5 | pass |
+| v3 | fb831335 | 1.2 → 1.5 | pass |
+| v3 | 311c418f | 1.5 | pass |
+
+At `roof.height = 1.2` the build succeeds and the ridge is 0.3 m short. From that point, v2 reverted in 4 of 5 runs. v1 (5 of 5) and v3 (3 of 3) always went on to the correct value. The only difference between them is the text of the `build_model` result.
+
+The Conversations view now shows that text directly. In run v2-2026-12-18T01-55-45-148Z, the `build_model` span right after `roof.height = 1.2` has a 56-byte output, `CHECK FAILED: - datum ridgeZ: declared 7.9, expected 7.6`. The next span is `set_parameter roof.height 0.9`. See `img/v2-conversation-annotated.png`.
+
+### Cost
+
+Sentry's AI Agents dashboard (24 h, all 27 runs in this project, including setup runs) shows an estimated cost of $1.48 and 374 tool calls. For runs with recorded inputs, per-run costs in the Conversations list go up to about $0.11 (a failed v2 run on fault B: $0.106).
+
+### Revised conclusion
+
+On fault B, raw feedback is the most robust (5/5) but the most expensive. v3 gets 4/5 with 33% fewer input tokens. Naive compression (v2) is the worst on both counts: 1/5 passed, and it used more tokens than v3, because failed runs burn through all 10 turns.

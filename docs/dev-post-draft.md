@@ -34,7 +34,7 @@ The question behind it: **how much of the checker's output should the agent see?
 
 ## Code
 
-<!-- TODO before publishing: push the repo and paste the link. -->
+**[github.com/duongnq2798/timber-repair-agent](https://github.com/duongnq2798/timber-repair-agent)**: `npm install && npm run setup && npm run demo:offline` runs the whole pipeline offline in about a minute, with no API key.
 
 ## How I Traced My Agent with Sentry
 
@@ -82,9 +82,9 @@ Fault A sets `pillar.height` to 3 m instead of 4 m. The build succeeds, and four
 | Mode | Runs | Passed | Avg turns | Avg tool calls | Avg input tokens |
 |---|---|---|---|---|---|
 | v1 raw | 3 | 3/3 | 3.7 | 5.0 | 36,267 |
-| v2 compact | 3 | 3/3 | 5.7 | 10.0 | 14,742 |
+| v2 compact | 4 | 4/4 | 5.3 | 9.3 | 13,271 |
 
-Compact feedback cut input tokens by 59%. I expected raw output to cause more loops as well. It didn't: v1 used half as many tool calls. So far, compression looked like a pure win.
+Compact feedback cut input tokens by 63%. I expected raw output to cause more loops as well. It didn't: v1 used half as many tool calls. So far, compression looked like a pure win.
 
 ### Act 2: compact output breaks the agent
 
@@ -103,9 +103,14 @@ The message names no parameter. The fault also has a cliff:
 | 1.15, 1.2 | builds; ridge is 0.35 or 0.3 m below its 7.9 m target |
 | 1.5 | passes |
 
-{{B_TABLE}}
+Five runs per mode:
 
-v2, the mode that won Act 1, failed every time. Its failed runs used about as many tokens as v1 and ended with a broken model. Some even left unrelated parameters changed.
+| Mode | Passed | Avg turns | Avg tool calls | Avg input tokens |
+|---|---|---|---|---|
+| v1 raw | **5/5** | 7.8 | 17.6 | 44,569 |
+| v2 compact | **1/5** | 9.6 | 24.6 | 33,468 |
+
+v2, the mode that won Act 1, failed 4 times out of 5. Those runs burned all 10 turns, cost about as much as raw output, and ended with a broken model. Some even left unrelated parameters changed.
 
 ### Act 3: the span where it went wrong
 
@@ -119,7 +124,19 @@ The agent **did** find the right parameter. It set `roof.height` to 1.2, and the
 
 On the very next turn, the agent set `roof.height` **back to 0.9** and never touched it again.
 
-Why? I replayed the build at 1.2 to see exactly what v2 had shown it:
+Was that one unlucky run? Same query, without the trace filter: every `set_parameter` span that touched `roof.height`, grouped by trace. Nearly every run reaches 1.2 at some point. From there:
+
+| Mode | Reached 1.2 | Then went to 1.5 (correct) | Then went back to 0.9 |
+|---|---|---|---|
+| v1 raw | 5 | 5 | 0 |
+| v2 compact | 5 | 1 | **4** |
+| v3 (below) | 3 | 3 | 0 |
+
+The situation is the same, but the decision is opposite. So what did v2 say at that moment? After I turned on input/output recording, Sentry's **Conversations** view showed it directly. No replay needed:
+
+![Conversations view of a failed v2 run](./img/v2-conversation-annotated.png)
+
+The whole tool result is 56 bytes:
 
 ```
 CHECK FAILED:
@@ -140,17 +157,17 @@ CHECK FAILED:
 Datum chain, bottom to top (ok = matches target): waterZ 0 ok, bankTopZ 1 ok, pillarTopZ 4 ok, floorTopZ 4.2 ok, eaveZ 6.4 ok, ridgeZ 7.6 (target 7.9) FAIL
 ```
 
-On fault A, v3 is the best mode on every metric: 2/2 passed, 3 turns, 4 tool calls and about **5,700 input tokens**. That is 84% fewer than raw and 62% fewer than v2. Both runs went straight to `pillar.height`: build, list, set, build.
+On fault A, v3 is the best mode on every metric: 2/2 passed, 3 turns, 4 tool calls and about **5,700 input tokens**. That is 84% fewer than raw and 57% fewer than v2. Both runs went straight to `pillar.height`: build, list, set, build.
 
-On fault B, v3 still loses some runs, and the trace shows a *different* cause. In a failed v3 run the `set_parameter` spans read `roof.height = 1` → `1.1` → `0.9`. Both 1.0 and 1.1 still crash, each with a different message, so the agent never got past the cliff to where the clearer labels apply. Better datum labels can't fix this. The crash message itself has to say which parameter produced the negative size. That is a change to Timber, and it is next on my list.
+On fault B, v3 passes **4/5** (against 1/5 for v2) with 33% fewer input tokens than raw (29,857 on average). It never reverted from 1.2. Raw output is still the most robust (5/5), so the honest trade-off is one failure in five against a third of the token bill. The one v3 failure has a *different* cause, and the trace shows it. In a failed v3 run the `set_parameter` spans read `roof.height = 1` → `1.1` → `0.9`. Both 1.0 and 1.1 still crash, each with a different message, so the agent never got past the cliff to where the clearer labels apply. Better datum labels can't fix this. The crash message itself has to say which parameter produced the negative size. That is a change to Timber, and it is next on my list.
 
 ### Performance and cost
 
 From Sentry's **AI Agents** dashboard across all runs:
 
-![AI Agents dashboard](./img/agents-dashboard.png)
+![AI Agents dashboard](./img/agents-dashboard.jpg)
 
-<!-- TODO: fill from the final dashboard screenshot: total runs, tool calls, estimated cost. -->
+27 agent runs, 374 tool calls (191 `set_parameter`, 143 `build_model`) and an estimated **$1.48** in total. Each conversation row shows its own cost; a failed v2 run on fault B cost $0.106.
 
 A single run takes 70–130 s of wall time. Most of it is `build_model` (4–36 s per call); the model calls take 1–4 s each.
 
@@ -158,16 +175,16 @@ A single run takes 70–130 s of wall time. Most of it is `build_model` (4–36 
 
 - Explore, `set_parameter` spans of a failed v2 run, with `gen_ai.tool.input` as a column (above)
 - Trace waterfall of the same run (above)
+- Conversations view with the tool output that caused the revert (above)
 - AI Agents dashboard (above)
-- Conversations view: see Bonus
 
 ## Bonus
 
 - **Broken tool calls.** None of the tool calls *errored*. Every `set_parameter` returned OK. The failure was a correct call with a wrong value, which shows up only in `gen_ai.tool.input` over time. I'd now call that the most useful attribute in the whole setup.
 - **Wasted tokens.** Raw output costs 2.5× the input tokens on an easy fault. But the cheapest-looking mode (v2) wasted the most on the hard fault: about 36k tokens per run for a model that was still broken at the end.
-- **Conversations.** <!-- TODO: screenshot of a v3 run in the Conversations view (recorded inputs/outputs were enabled for the later runs). -->
+- **Conversations.** I set `gen_ai.conversation.id` to the run id with `Sentry.setConversationId`, and turned on `dataCollection.genAI`. Each repair attempt then became a conversation with an auto-generated title, cost, LLM call count and every tool input and output. The screenshot of the 56-byte tool result above is from this view. It replaced the build replay I had to do for the first autopsy.
 
 ## Limits
 
-- 2 to 5 runs per cell, one model, one building, two faults. The fault-B pass rates are strong signals, not statistics.
+- 2 to 5 runs per cell, one model, one building, two faults. The pass rates are strong signals, not statistics.
 - v3's wording was written after reading the failed trace. It was tested on both faults but not on an unseen third one.

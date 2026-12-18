@@ -29,7 +29,8 @@ It also tests a practical question for anyone building agents: *how much of a to
 - **Raw tool output is expensive.** On an easy fault, giving the agent the full checker report cost about **2.5×** the input tokens of a one-line summary.
 - **A naive summary is worse.** On a harder fault, the compact summary led the agent to **find the correct fix and then undo it**. It kept looping until the turn cap and left the model broken.
 - **Sentry located the bug in my code.** The `gen_ai.tool.input` attribute on `set_parameter` spans showed the exact turn where the agent reverted `roof.height` from 1.2 to 0.9. The cause was an ambiguous field name in *my* summarizer. A pass rate or a token count would never have pointed there.
-- **The fix (v3)** keeps the summary short but labels it clearly. On the easy fault it uses **84% fewer input tokens than raw** and the fewest tool calls.
+- **The pattern holds across runs.** At the same point (`roof.height = 1.2`, ridge 0.3 m short), v2 reverted in **4 of 5 runs**. No v1 or v3 run ever reverted from 1.2.
+- **The fix (v3)** keeps the summary short but labels it clearly. On the easy fault it uses **84% fewer input tokens than raw** and the fewest tool calls. On the hard fault it passes 4/5, against 1/5 for v2.
 
 Full write-ups: [fault A](docs/results-seeded-pillar-height.md) · [fault B, trace autopsy and v3](docs/results-roof-height-and-v3.md)
 
@@ -78,7 +79,7 @@ A CAD model is a good test bed because it is **deterministic and verifiable**. T
 ## 🔧 How it works
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph CLI["src/run.ts"]
         A["--mode v1 / v2 / v3<br/>--seed roof.height=0.9"]
     end
@@ -252,12 +253,26 @@ Model `claude-sonnet-5-5`. Every run starts from a fresh sandbox. Token counts c
 | Mode | Runs | Passed | Avg turns | Avg tool calls | Avg input tokens |
 |---|---|---|---|---|---|
 | v1 raw | 3 | 3/3 | 3.7 | 5.0 | 36,267 |
-| v2 compact | 3 | 3/3 | 5.7 | 10.0 | 14,742 |
+| v2 compact | 4 | 4/4 | 5.3 | 9.3 | 13,271 |
 | **v3 anchors** | 2 | 2/2 | **3.0** | **4.0** | **5,675** |
 
 **Fault B: `roof.height=0.9` (build crash with a cliff)**
 
-<!-- FAULT_B_TABLE -->
+| Mode | Runs | Passed | Avg turns | Avg tool calls | Avg input tokens |
+|---|---|---|---|---|---|
+| v1 raw | 5 | **5/5** | 7.8 | 17.6 | 44,569 |
+| v2 compact | 5 | **1/5** | 9.6 | 24.6 | 33,468 |
+| v3 anchors | 5 | 4/5 | 9.0 | 20.6 | 29,857 |
+
+The most telling number comes straight from Sentry. Query every `set_parameter` span whose `gen_ai.tool.input` touches `roof.height`, and group the results by trace. Almost every run reaches the same point: `roof.height = 1.2`, the build stops crashing, and the ridge is 0.3 m short. What each mode did next:
+
+| Mode | Runs that reached 1.2 | Next move: 1.5 (correct) | Next move: back to 0.9 |
+|---|---|---|---|
+| v1 raw | 5 | 5 | 0 |
+| v2 compact | 5 | 1 | **4** |
+| v3 anchors | 3 | 3 | 0 |
+
+The same situation produced opposite decisions, and the only difference was the wording of one tool result. (Of the other two v3 runs, one went straight to 1.5. The other never got past the crash; see below.)
 
 <details>
 <summary><b>The trace autopsy: how one span attribute found the bug</b></summary>
@@ -272,7 +287,11 @@ The agent set `roof.height` to 1.2. In the waterfall, the one long `build_model`
 
 <img src="docs/img/v2-waterfall-annotated.png" alt="Waterfall of the failed v2 run" width="760">
 
-Replaying the build at 1.2 shows what v2 told the agent: `ridgeZ: declared 7.9, expected 7.6`. That ambiguous label was the bug.
+With `gen_ai.tool.call.result` recorded, the **Conversations** view shows exactly what the agent read and what it did next. Here is another failed v2 run:
+
+<img src="docs/img/v2-conversation-annotated.png" alt="Sentry Conversations view: roof.height 1.2, build output 'declared 7.9, expected 7.6', then revert to 0.9" width="760">
+
+The 56-byte tool result `ridgeZ: declared 7.9, expected 7.6` is the whole bug. "Expected 7.6" reads like the goal.
 
 A failed v3 run shows a **different** cause in its trace: `roof.height` goes 1.0 → 1.1 → 0.9. Both 1.0 and 1.1 still crash, each with a different message, so the agent stopped probing one step before the cliff.
 
@@ -291,7 +310,9 @@ for i in 1 2 3; do
 done
 ```
 
-Each run writes `runs/<run-id>/metrics.json` and costs a few US cents. Sentry's AI Agents dashboard estimated **$0.63** for the first 18 runs.
+Each run writes `runs/<run-id>/metrics.json` and costs a few US cents, about 11 at most. Sentry's AI Agents dashboard estimated **$1.48** for all 27 runs in this repo:
+
+<img src="docs/img/agents-dashboard.jpg" alt="Sentry AI Agents dashboard: 27 runs, 374 tool calls, $1.48 estimated cost, and the Conversations list" width="760">
 
 ## 🔎 Reading the traces in Sentry
 
@@ -365,7 +386,8 @@ Yes. Set `ANTHROPIC_MODEL`, and Sentry's Anthropic integration records any Claud
 
 This is a small experiment, not a benchmark.
 
-- 2 to 5 runs per cell, with one model, one building and two seeded faults. Treat the fault B pass rates as signals, not statistics.
+- 2 to 5 runs per cell, with one model, one building and two seeded faults. Treat the pass rates as signals, not statistics. On fault B, raw feedback (v1) was the most robust: 5/5, against 4/5 for v3. v3 used 33% fewer input tokens.
+- The fault A v2 row includes one extra run made while checking the setup, so it has n = 4.
 - v3's wording was written *after* reading the failed v2 trace. It was tested on both faults, but not on an unseen third fault.
 - The remaining v3 failure on fault B needs a change in Timber: the crash message should name the parameter that produced the negative dimension. That is out of scope here.
 
